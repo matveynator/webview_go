@@ -1779,7 +1779,20 @@ private:
       class_addMethod(
           cls,
           "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:"_sel,
-          (IMP)(+[](id, SEL, id, id parameters, id, id completion_handler) {
+          (IMP)(+[](id, SEL, id webview, id parameters, id,
+                    id completion_handler) {
+            auto invoke_completion_handler = +[](id completion_handler, id urls) {
+              // The completion handler is ObjC block with one argument: NSArray<NSURL *> *.
+              // Keep invocation in one place so both sync and async branches complete identically.
+              auto sig = objc::msg_send<id>(
+                  "NSMethodSignature"_cls, "signatureWithObjCTypes:"_sel, "v@?@");
+              auto invocation = objc::msg_send<id>(
+                  "NSInvocation"_cls, "invocationWithMethodSignature:"_sel, sig);
+              objc::msg_send<void>(invocation, "setTarget:"_sel, completion_handler);
+              objc::msg_send<void>(invocation, "setArgument:atIndex:"_sel, &urls, 1);
+              objc::msg_send<void>(invocation, "invoke"_sel);
+            };
+
             auto allows_multiple_selection =
                 objc::msg_send<BOOL>(parameters, "allowsMultipleSelection"_sel);
             auto allows_directories =
@@ -1792,26 +1805,19 @@ private:
                                  allows_directories);
             objc::msg_send<void>(panel, "setAllowsMultipleSelection:"_sel,
                                  allows_multiple_selection);
-            auto modal_response =
-                objc::msg_send<NSModalResponse>(panel, "runModal"_sel);
 
-            // Get the URLs for the selected files. If the modal was canceled
-            // then we pass null to the completion handler to signify
-            // cancellation.
-            id urls = modal_response == NSModalResponseOK
+            auto app = objc::msg_send<id>("NSApplication"_cls, "sharedApplication"_sel);
+            objc::msg_send<void>(app, "activateIgnoringOtherApps:"_sel, YES);
+            auto window = objc::msg_send<id>(webview, "window"_sel);
+            if (window) {
+              objc::msg_send<void>(window, "makeKeyAndOrderFront:"_sel, nullptr);
+            }
+
+            auto response = objc::msg_send<NSModalResponse>(panel, "runModal"_sel);
+            id urls = response == NSModalResponseOK
                           ? objc::msg_send<id>(panel, "URLs"_sel)
                           : nullptr;
-
-            // Invoke the completion handler block.
-            auto sig = objc::msg_send<id>(
-                "NSMethodSignature"_cls, "signatureWithObjCTypes:"_sel, "v@?@");
-            auto invocation = objc::msg_send<id>(
-                "NSInvocation"_cls, "invocationWithMethodSignature:"_sel, sig);
-            objc::msg_send<void>(invocation, "setTarget:"_sel,
-                                 completion_handler);
-            objc::msg_send<void>(invocation, "setArgument:atIndex:"_sel, &urls,
-                                 1);
-            objc::msg_send<void>(invocation, "invoke"_sel);
+            invoke_completion_handler(completion_handler, urls);
           }),
           "v@:@@@@");
       objc_registerClassPair(cls);
